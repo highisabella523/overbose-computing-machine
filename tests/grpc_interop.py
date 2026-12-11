@@ -52,7 +52,7 @@ def make_cert(directory: Path):
     cert_path, key_path = directory / "cert.pem", directory / "key.pem"
     cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()))
-    return cert_path, key_path
+    return cert_path, key_path, cert.fingerprint(hashes.SHA256()).hex()
 
 
 def main():
@@ -63,12 +63,14 @@ def main():
         print("SKIP grpc interop: curl is required")
         return 0
     tmp = Path(tempfile.mkdtemp(prefix="lumen-grpc-"))
+    cert, key, pin = make_cert(tmp)
     lumen_port, target_port, socks_port, grpc_port = free_port(), free_port(), free_port(), free_port()
     marker = "grpc-interop-" + os.urandom(6).hex()
     (tmp / "marker.txt").write_text(marker, encoding="utf-8")
     env = {**os.environ, "PORT": str(lumen_port), "ADMIN_PASSWORD": "interop-pw", "DATA_DIR": str(tmp / "data"),
            "LUMEN_REQUIRE_PERSISTENT_STORAGE": "0", "VLESS_GRPC_LISTEN_HOST": "127.0.0.1",
-           "VLESS_GRPC_LISTEN_PORT": str(grpc_port), "VLESS_GRPC_SERVICE_NAME": "Tun"}
+           "VLESS_GRPC_LISTEN_PORT": str(grpc_port), "VLESS_GRPC_SERVICE_NAME": "Tun",
+           "VLESS_GRPC_TLS_CERT_FILE": str(cert), "VLESS_GRPC_TLS_KEY_FILE": str(key)}
     procs = []
     try:
         procs.append(subprocess.Popen([sys.executable, "main.py"], cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
@@ -96,11 +98,10 @@ def main():
                 "protocol": "vless",
                 "settings": {"vnext": [{"address": "127.0.0.1", "port": grpc_port, "users": [{"id": UUID, "encryption": "none"}]}]},
                 "streamSettings": {
-                    # h2c: genuine HTTP/2 prior-knowledge. TLS is supported by
-                    # the listener when certificate files are configured; the
-                    # current Xray release removed allowInsecure, so this test
-                    # uses the plaintext path instead of pinning a test cert.
-                    "network": "grpc", "security": "none",
+                    # TLS with explicit certificate pinning: current Xray
+                    # removed allowInsecure in favour of pinnedPeerCertSha256.
+                    "network": "grpc", "security": "tls",
+                    "tlsSettings": {"serverName": "localhost", "pinnedPeerCertSha256": pin, "alpn": ["h2"]},
                     "grpcSettings": {"serviceName": "Tun", "authority": "localhost"},
                 },
             }],
